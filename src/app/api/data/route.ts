@@ -371,9 +371,13 @@ function isVoicemail(conversation: ElevenLabsConversation): boolean {
 export async function GET() {
   try {
     // Fetch data from both APIs in parallel
+    // Handle Calendly failures gracefully (token may be expired)
     const [conversations, calendlyData] = await Promise.all([
       fetchElevenLabsConversations(),
-      fetchCalendlyEvents(),
+      fetchCalendlyEvents().catch((error) => {
+        console.warn('Calendly fetch failed:', error.message);
+        return { booked: 0, fulfilled: 0, sessions: [] };
+      }),
     ]);
 
     // Process ElevenLabs conversations
