@@ -26,13 +26,6 @@ interface ElevenLabsResponse {
 }
 
 // Types for Calendly API
-interface CalendlyUser {
-  resource: {
-    uri: string;
-    current_organization: string;
-  };
-}
-
 interface CalendlyInvitee {
   uri: string;
   name: string;
@@ -132,6 +125,7 @@ const ELEVENLABS_AGENT_ID = 'agent_0001kbj66fmhevmb2z1k87twr5x0';
 const START_TIME_FILTER = 1768953600; // Jan 21, 2026 Unix timestamp
 const MAX_PAGINATION_PAGES = 20;
 const PAGE_SIZE = 100;
+const CALENDLY_ORG_URI = 'https://api.calendly.com/organizations/99c62e6f-b01c-4b12-b4c6-94f4aba0bee1';
 
 /**
  * Fetch all conversations from ElevenLabs with pagination
@@ -207,19 +201,6 @@ async function fetchCalendlyEvents(): Promise<{
     'Content-Type': 'application/json',
   };
 
-  // First, get current user to get organization URI
-  const userResponse = await fetch('https://api.calendly.com/users/me', {
-    headers,
-    cache: 'no-store',
-  });
-
-  if (!userResponse.ok) {
-    throw new Error(`Calendly user API error: ${userResponse.status} ${userResponse.statusText}`);
-  }
-
-  const userData: CalendlyUser = await userResponse.json();
-  const organizationUri = userData.resource.current_organization;
-
   // Fetch scheduled events for the organization (only after START_TIME_FILTER)
   const allEvents: CalendlyEvent[] = [];
   let nextPageToken: string | undefined = undefined;
@@ -231,7 +212,8 @@ async function fetchCalendlyEvents(): Promise<{
 
   do {
     const eventsUrl = new URL('https://api.calendly.com/scheduled_events');
-    eventsUrl.searchParams.set('organization', organizationUri);
+    eventsUrl.searchParams.set('organization', CALENDLY_ORG_URI);
+    eventsUrl.searchParams.set('status', 'active');
     eventsUrl.searchParams.set('count', '100');
     eventsUrl.searchParams.set('min_start_time', minStartTime);
 
