@@ -190,6 +190,7 @@ async function fetchElevenLabsConversations(): Promise<ElevenLabsConversation[]>
 
 /**
  * Fetch Calendly events with UTM tracking for kai/browser_use
+ * Optimized: Only fetches events after START_TIME_FILTER and limits pagination
  */
 async function fetchCalendlyEvents(): Promise<{
   booked: number;
@@ -209,7 +210,7 @@ async function fetchCalendlyEvents(): Promise<{
   // First, get current user to get organization URI
   const userResponse = await fetch('https://api.calendly.com/users/me', {
     headers,
-    next: { revalidate: 300 },
+    cache: 'no-store',
   });
 
   if (!userResponse.ok) {
@@ -219,15 +220,20 @@ async function fetchCalendlyEvents(): Promise<{
   const userData: CalendlyUser = await userResponse.json();
   const organizationUri = userData.resource.current_organization;
 
-  // Fetch scheduled events for the organization
+  // Fetch scheduled events for the organization (only after START_TIME_FILTER)
   const allEvents: CalendlyEvent[] = [];
   let nextPageToken: string | undefined = undefined;
   let pageCount = 0;
+  const MAX_CALENDLY_PAGES = 5; // Limit pagination for performance
+
+  // Convert START_TIME_FILTER to ISO string for Calendly API
+  const minStartTime = new Date(START_TIME_FILTER * 1000).toISOString();
 
   do {
     const eventsUrl = new URL('https://api.calendly.com/scheduled_events');
     eventsUrl.searchParams.set('organization', organizationUri);
     eventsUrl.searchParams.set('count', '100');
+    eventsUrl.searchParams.set('min_start_time', minStartTime);
 
     if (nextPageToken) {
       eventsUrl.searchParams.set('page_token', nextPageToken);
@@ -235,7 +241,7 @@ async function fetchCalendlyEvents(): Promise<{
 
     const eventsResponse = await fetch(eventsUrl.toString(), {
       headers,
-      next: { revalidate: 300 },
+      cache: 'no-store',
     });
 
     if (!eventsResponse.ok) {
@@ -248,39 +254,51 @@ async function fetchCalendlyEvents(): Promise<{
     nextPageToken = eventsData.pagination.next_page_token;
     pageCount++;
 
-    if (pageCount >= MAX_PAGINATION_PAGES) {
+    if (pageCount >= MAX_CALENDLY_PAGES) {
       console.warn('Reached maximum pagination limit for Calendly events API');
       break;
     }
   } while (nextPageToken);
 
   // Filter events with kai/browser_use UTM tracking
+  // Batch fetch invitees in parallel (max 10 at a time)
   const kaiEvents: CalendlySession[] = [];
   let booked = 0;
   let fulfilled = 0;
 
-  for (const event of allEvents) {
-    // Extract event UUID from URI
-    const eventUuid = event.uri.split('/').pop();
-    if (!eventUuid) continue;
+  // Process events in batches of 10 for invitee fetching
+  const BATCH_SIZE = 10;
+  for (let i = 0; i < allEvents.length; i += BATCH_SIZE) {
+    const batch = allEvents.slice(i, i + BATCH_SIZE);
 
-    // Fetch invitees for this event
-    try {
-      const inviteesUrl = `https://api.calendly.com/scheduled_events/${eventUuid}/invitees`;
-      const inviteesResponse = await fetch(inviteesUrl, {
-        headers,
-        next: { revalidate: 300 },
-      });
+    const inviteePromises = batch.map(async (event) => {
+      const eventUuid = event.uri.split('/').pop();
+      if (!eventUuid) return null;
 
-      if (!inviteesResponse.ok) {
-        console.warn(`Failed to fetch invitees for event ${eventUuid}`);
-        continue;
+      try {
+        const inviteesUrl = `https://api.calendly.com/scheduled_events/${eventUuid}/invitees`;
+        const inviteesResponse = await fetch(inviteesUrl, {
+          headers,
+          cache: 'no-store',
+        });
+
+        if (!inviteesResponse.ok) return null;
+
+        const inviteesData: CalendlyInviteesResponse = await inviteesResponse.json();
+        return { event, invitees: inviteesData.collection };
+      } catch {
+        return null;
       }
+    });
 
-      const inviteesData: CalendlyInviteesResponse = await inviteesResponse.json();
+    const results = await Promise.all(inviteePromises);
+
+    for (const result of results) {
+      if (!result) continue;
+      const { event, invitees } = result;
 
       // Check if any invitee has kai/browser_use in UTM tracking
-      for (const invitee of inviteesData.collection) {
+      for (const invitee of invitees) {
         const tracking = invitee.tracking;
         if (!tracking) continue;
 
@@ -308,8 +326,6 @@ async function fetchCalendlyEvents(): Promise<{
           });
         }
       }
-    } catch (error) {
-      console.warn(`Error fetching invitees for event ${eventUuid}:`, error);
     }
   }
 
